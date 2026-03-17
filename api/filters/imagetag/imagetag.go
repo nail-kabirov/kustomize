@@ -6,6 +6,7 @@ package imagetag
 import (
 	"sigs.k8s.io/kustomize/api/filters/filtersutil"
 	"sigs.k8s.io/kustomize/api/filters/fsslice"
+	"sigs.k8s.io/kustomize/api/internal/image"
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/kio"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
@@ -36,11 +37,18 @@ func (f *Filter) WithMutationTracker(callback func(key, value, tag string, node 
 }
 
 func (f Filter) Filter(nodes []*yaml.RNode) ([]*yaml.RNode, error) {
-	_, err := kio.FilterAll(yaml.FilterFunc(f.filter)).Filter(nodes)
+	updater := imageTagUpdater{
+		ImageTag:        f.ImageTag,
+		trackableSetter: f.trackableSetter,
+		matcher:         image.NewMatcher(f.ImageTag.Name),
+	}
+	_, err := kio.FilterAll(yaml.FilterFunc(func(node *yaml.RNode) (*yaml.RNode, error) {
+		return f.filter(node, updater)
+	})).Filter(nodes)
 	return nodes, err
 }
 
-func (f Filter) filter(node *yaml.RNode) (*yaml.RNode, error) {
+func (f Filter) filter(node *yaml.RNode, updater imageTagUpdater) (*yaml.RNode, error) {
 	// FsSlice is an allowlist, not a denyList, so to deny
 	// something via configuration a new config mechanism is
 	// needed. Until then, hardcode it.
@@ -48,11 +56,8 @@ func (f Filter) filter(node *yaml.RNode) (*yaml.RNode, error) {
 		return node, nil
 	}
 	if err := node.PipeE(fsslice.Filter{
-		FsSlice: f.FsSlice,
-		SetValue: imageTagUpdater{
-			ImageTag:        f.ImageTag,
-			trackableSetter: f.trackableSetter,
-		}.SetImageValue,
+		FsSlice:  f.FsSlice,
+		SetValue: updater.SetImageValue,
 	}); err != nil {
 		return nil, err
 	}
@@ -60,13 +65,7 @@ func (f Filter) filter(node *yaml.RNode) (*yaml.RNode, error) {
 }
 
 func (f Filter) isOnDenyList(node *yaml.RNode) bool {
-	meta, err := node.GetMeta()
-	if err != nil {
-		// A missing 'meta' field will cause problems elsewhere;
-		// ignore it here to keep the signature simple.
-		return false
-	}
 	// Ignore CRDs
 	// https://github.com/kubernetes-sigs/kustomize/issues/890
-	return meta.Kind == `CustomResourceDefinition`
+	return getScalarMapField(node.YNode(), yaml.KindField) == `CustomResourceDefinition`
 }

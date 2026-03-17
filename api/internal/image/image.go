@@ -8,14 +8,34 @@ import (
 	"strings"
 )
 
+type Matcher struct {
+	pattern *regexp.Regexp
+}
+
+// NewMatcher compiles a pattern for matching image names.
+// Tag values are limited to [a-zA-Z0-9_.{}-].
+// Some tools like Bazel rules_k8s allow tag patterns with {} characters.
+// More info: https://github.com/bazelbuild/rules_k8s/pull/423
+func NewMatcher(name string) Matcher {
+	pattern, _ := regexp.Compile("^" + name + "(:[a-zA-Z0-9_.{}-]*)?(@sha256:[a-zA-Z0-9_.{}-]*)?$")
+	return Matcher{pattern: pattern}
+}
+
+func (m Matcher) MatchString(s string) bool {
+	if m.pattern == nil {
+		return false
+	}
+	return m.pattern.MatchString(s)
+}
+
+func (m Matcher) IsZero() bool {
+	return m.pattern == nil
+}
+
 // IsImageMatched returns true if the value of t is identical to the
 // image name in the full image name and tag as given by s.
 func IsImageMatched(s, t string) bool {
-	// Tag values are limited to [a-zA-Z0-9_.{}-].
-	// Some tools like Bazel rules_k8s allow tag patterns with {} characters.
-	// More info: https://github.com/bazelbuild/rules_k8s/pull/423
-	pattern, _ := regexp.Compile("^" + t + "(:[a-zA-Z0-9_.{}-]*)?(@sha256:[a-zA-Z0-9_.{}-]*)?$")
-	return pattern.MatchString(s)
+	return NewMatcher(t).MatchString(s)
 }
 
 // Split separates and returns the name and tag parts

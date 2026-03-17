@@ -9,6 +9,7 @@ import (
 	"sigs.k8s.io/kustomize/api/internal/image"
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
+	yamlv3 "sigs.k8s.io/yaml/goyaml.v3"
 )
 
 // imageTagUpdater is an implementation of the kio.Filter interface
@@ -18,6 +19,7 @@ type imageTagUpdater struct {
 	Kind            string      `yaml:"kind,omitempty"`
 	ImageTag        types.Image `yaml:"imageTag,omitempty"`
 	trackableSetter filtersutil.TrackableSetter
+	matcher         image.Matcher
 }
 
 func (u imageTagUpdater) SetImageValue(rn *yaml.RNode) error {
@@ -25,9 +27,27 @@ func (u imageTagUpdater) SetImageValue(rn *yaml.RNode) error {
 		return err
 	}
 
-	value := rn.YNode().Value
+	return u.setImageValue(rn.YNode(), rn)
+}
 
-	if !image.IsImageMatched(value, u.ImageTag.Name) {
+func (u imageTagUpdater) SetImageYNode(node *yamlv3.Node) error {
+	if node == nil {
+		return nil
+	}
+	rn := yaml.NewRNode(node)
+	if err := yaml.ErrorIfInvalid(rn, yaml.ScalarNode); err != nil {
+		return err
+	}
+	return u.setImageValue(node, rn)
+}
+
+func (u imageTagUpdater) setImageValue(node *yamlv3.Node, rn *yaml.RNode) error {
+	value := node.Value
+	matcher := u.matcher
+	if matcher.IsZero() {
+		matcher = image.NewMatcher(u.ImageTag.Name)
+	}
+	if !matcher.MatchString(value) {
 		return nil
 	}
 
@@ -60,7 +80,10 @@ func (u imageTagUpdater) SetImageValue(rn *yaml.RNode) error {
 		name += "@" + digest
 	}
 
-	return u.trackableSetter.SetScalar(name)(rn)
+	if value == name {
+		return nil
+	}
+	return u.trackableSetter.SetScalarValue(name, rn)
 }
 
 func (u imageTagUpdater) Filter(rn *yaml.RNode) (*yaml.RNode, error) {

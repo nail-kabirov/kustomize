@@ -50,6 +50,23 @@ func (s TrackableSetter) SetScalar(value string) SetFn {
 	return s.SetEntry("", value, yaml.NodeTagEmpty)
 }
 
+// SetScalarValue updates a scalar node in place while preserving the
+// observable behavior of SetScalar for scalar targets.
+func (s TrackableSetter) SetScalarValue(value string, node *yaml.RNode) error {
+	if err := yaml.ErrorIfInvalid(node, yaml.ScalarNode); err != nil {
+		return err
+	}
+	if s.setValueCallback != nil {
+		s.setValueCallback("", value, yaml.NodeTagEmpty, node)
+	}
+	node.SetYNode(&yaml.Node{
+		Kind:  yaml.ScalarNode,
+		Value: value,
+		Style: node.YNode().Style,
+	})
+	return nil
+}
+
 // SetScalarIfEmpty returns a SetFn to set a scalar value only if it isn't already set.
 // If a mutation tracker has been registered, the tracker will be invoked each
 // time a scalar is actually set.

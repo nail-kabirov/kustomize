@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"sigs.k8s.io/kustomize/api/filters/annotations"
+	"sigs.k8s.io/kustomize/api/internal/utils"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/errors"
@@ -37,6 +38,7 @@ func newOne() *resWrangler {
 // Clear implements ResMap.
 func (m *resWrangler) Clear() {
 	m.rList = nil
+	m.invalidateCache()
 }
 
 // DropEmpties quickly drops empty resources.
@@ -49,6 +51,7 @@ func (m *resWrangler) DropEmpties() {
 		}
 	}
 	m.rList = rList
+	m.invalidateCache()
 }
 
 // Size implements ResMap.
@@ -75,7 +78,7 @@ func (m *resWrangler) Resources() []*resource.Resource {
 // Append implements ResMap.
 func (m *resWrangler) Append(res *resource.Resource) error {
 	id := res.CurId()
-	if r := m.GetMatchingResourcesByCurrentId(id.Equals); len(r) > 0 {
+	if matches := m.currentIDMatches(id); len(matches) > 0 {
 		return fmt.Errorf(
 			"may not add resource with an already registered id: %s", id)
 	}
@@ -86,6 +89,9 @@ func (m *resWrangler) Append(res *resource.Resource) error {
 // append appends without performing an Id check
 func (m *resWrangler) append(res *resource.Resource) {
 	m.rList = append(m.rList, res)
+	if cache, ok := m.loadCache(); ok {
+		cache.add(res, len(m.rList)-1)
+	}
 }
 
 // Remove implements ResMap.
@@ -100,6 +106,7 @@ func (m *resWrangler) Remove(adios resid.ResId) error {
 		return fmt.Errorf("id %s not found in removal", adios)
 	}
 	m.rList = rList
+	m.invalidateCache()
 	return nil
 }
 
@@ -114,6 +121,7 @@ func (m *resWrangler) Replace(res *resource.Resource) (int, error) {
 		return -1, fmt.Errorf("cannot find resource with id %s to replace", id)
 	}
 	m.rList[i] = res
+	m.invalidateCache()
 	return i, nil
 }
 
@@ -152,18 +160,14 @@ func (m *resWrangler) GetByIndex(i int) *resource.Resource {
 
 // GetIndexOfCurrentId implements ResMap.
 func (m *resWrangler) GetIndexOfCurrentId(id resid.ResId) (int, error) {
-	count := 0
-	result := -1
-	for i, r := range m.rList {
-		if id.Equals(r.CurId()) {
-			count++
-			result = i
-		}
+	matches := m.currentIDMatches(id)
+	if len(matches) > 1 {
+		return -1, fmt.Errorf("id matched %d resources", len(matches))
 	}
-	if count > 1 {
-		return -1, fmt.Errorf("id matched %d resources", count)
+	if len(matches) == 0 {
+		return -1, nil
 	}
-	return result, nil
+	return m.cache().resourceIndex[matches[0]], nil
 }
 
 type IdFromResource func(r *resource.Resource) resid.ResId
@@ -181,11 +185,22 @@ func (m *resWrangler) GetMatchingResourcesByAnyId(
 	matches IdMatcher) []*resource.Resource {
 	var result []*resource.Resource
 	for _, r := range m.rList {
-		for _, id := range append(r.PrevIds(), r.CurId()) {
+		prevIds, err := utils.CachedPrevIds(r, &r.RNode)
+		if err != nil {
+			panic(err)
+		}
+		matched := false
+		for _, id := range prevIds {
 			if matches(id) {
-				result = append(result, r)
+				matched = true
 				break
 			}
+		}
+		if !matched && matches(r.CurId()) {
+			matched = true
+		}
+		if matched {
+			result = append(result, r)
 		}
 	}
 	return result
@@ -205,7 +220,15 @@ func (m *resWrangler) filteredById(
 // GetByCurrentId implements ResMap.
 func (m *resWrangler) GetByCurrentId(
 	id resid.ResId) (*resource.Resource, error) {
-	return demandOneMatch(m.GetMatchingResourcesByCurrentId, id, "Current")
+	matches := m.currentIDMatches(id)
+	switch len(matches) {
+	case 0:
+		return nil, fmt.Errorf("no matches for Current %s", id)
+	case 1:
+		return matches[0], nil
+	default:
+		return nil, fmt.Errorf("multiple matches for Current %s", id)
+	}
 }
 
 // GetById implements ResMap.
@@ -236,45 +259,29 @@ func demandOneMatch(
 
 // GroupedByCurrentNamespace implements ResMap.
 func (m *resWrangler) GroupedByCurrentNamespace() map[string][]*resource.Resource {
-	items := m.groupedByCurrentNamespace()
+	items := cloneGroupedResources(m.cache().currentNamespaceIndex)
 	delete(items, resid.TotallyNotANamespace)
 	return items
 }
 
 // ClusterScoped implements ResMap.
 func (m *resWrangler) ClusterScoped() []*resource.Resource {
-	return m.groupedByCurrentNamespace()[resid.TotallyNotANamespace]
+	return cloneResourceSlice(m.cache().currentNamespaceIndex[resid.TotallyNotANamespace])
 }
 
 func (m *resWrangler) groupedByCurrentNamespace() map[string][]*resource.Resource {
-	byNamespace := make(map[string][]*resource.Resource)
-	for _, res := range m.rList {
-		namespace := res.CurId().EffectiveNamespace()
-		if _, found := byNamespace[namespace]; !found {
-			byNamespace[namespace] = []*resource.Resource{}
-		}
-		byNamespace[namespace] = append(byNamespace[namespace], res)
-	}
-	return byNamespace
+	return cloneGroupedResources(m.cache().currentNamespaceIndex)
 }
 
 // GroupedByOriginalNamespace implements ResMap.
 func (m *resWrangler) GroupedByOriginalNamespace() map[string][]*resource.Resource {
-	items := m.groupedByOriginalNamespace()
+	items := cloneGroupedResources(m.cache().originalNamespaceIndex)
 	delete(items, resid.TotallyNotANamespace)
 	return items
 }
 
 func (m *resWrangler) groupedByOriginalNamespace() map[string][]*resource.Resource {
-	byNamespace := make(map[string][]*resource.Resource)
-	for _, res := range m.rList {
-		namespace := res.OrgId().EffectiveNamespace()
-		if _, found := byNamespace[namespace]; !found {
-			byNamespace[namespace] = []*resource.Resource{}
-		}
-		byNamespace[namespace] = append(byNamespace[namespace], res)
-	}
-	return byNamespace
+	return cloneGroupedResources(m.cache().originalNamespaceIndex)
 }
 
 // AsYaml implements ResMap.
@@ -759,5 +766,6 @@ func (m *resWrangler) ApplyFilter(f kio.Filter) error {
 		nRList = append(nRList, res)
 	}
 	m.rList = nRList
+	m.invalidateCache()
 	return nil
 }

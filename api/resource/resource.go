@@ -51,6 +51,7 @@ var BuildAnnotations = []string{
 
 func (r *Resource) ResetRNode(incoming *Resource) {
 	r.RNode = *incoming.Copy()
+	r.resetIdentityCaches()
 }
 
 func (r *Resource) GetGvk() resid.Gvk {
@@ -157,7 +158,9 @@ func (r *Resource) DeepCopy() *Resource {
 // the resource.
 // TODO: move to RNode, use GetMeta to improve performance.
 // TODO: make a version of mergeStringMaps that is build-annotation aware
-//   to avoid repeatedly setting refby and genargs annotations
+//
+//	to avoid repeatedly setting refby and genargs annotations
+//
 // Must remove the kustomize bit at the end.
 func (r *Resource) CopyMergeMetaDataFieldsFrom(other *Resource) error {
 	if err := r.SetLabels(
@@ -261,6 +264,12 @@ func (r *Resource) AddNameSuffix(s string) {
 func (r *Resource) appendCsvAnnotation(name, value string) {
 	if value == "" {
 		return
+	}
+	switch name {
+	case utils.BuildAnnotationPreviousKinds,
+		utils.BuildAnnotationPreviousNames,
+		utils.BuildAnnotationPreviousNamespaces:
+		r.resetPreviousIDCache()
 	}
 	currentValue := r.getCsvAnnotation(name)
 	newValue := strings.Join(append(currentValue, value), ",")
@@ -426,7 +435,7 @@ func (r *Resource) EnableHashSuffix() {
 // OrgId returns the original, immutable ResId for the resource.
 // This doesn't have to be unique in a ResMap.
 func (r *Resource) OrgId() resid.ResId {
-	ids := r.PrevIds()
+	ids := r.previousIDs()
 	if len(ids) > 0 {
 		return ids[0]
 	}
@@ -440,7 +449,11 @@ func (r *Resource) OrgId() resid.ResId {
 // The returned array does not include the resource's current
 // ID. If there are no previous IDs, this will return nil.
 func (r *Resource) PrevIds() []resid.ResId {
-	prevIds, err := utils.PrevIds(&r.RNode)
+	return copyResIDs(r.previousIDs())
+}
+
+func (r *Resource) previousIDs() []resid.ResId {
+	prevIds, err := utils.CachedPrevIds(r, &r.RNode)
 	if err != nil {
 		// this should never happen
 		panic(err)
@@ -458,8 +471,15 @@ func (r *Resource) StorePreviousId() {
 // mutable parts of the resource.
 // This should be unique in any ResMap.
 func (r *Resource) CurId() resid.ResId {
-	return resid.NewResIdWithNamespace(
+	cache := r.identityCache()
+	if cache.hasCurrentID {
+		return cache.currentID
+	}
+	cache.currentID = resid.NewResIdWithNamespace(
 		r.GetGvk(), r.GetName(), r.GetNamespace())
+	cache.hasCurrentID = true
+	r.setIdentityCache(cache)
+	return cache.currentID
 }
 
 // GetRefBy returns the ResIds that referred to current resource
@@ -513,6 +533,7 @@ func (r *Resource) ApplySmPatch(patch *Resource) error {
 }
 
 func (r *Resource) ApplyFilter(f kio.Filter) error {
+	r.resetIdentityCaches()
 	l, err := f.Filter([]*kyaml.RNode{&r.RNode})
 	if len(l) == 0 {
 		// The node was deleted, which means the entire resource

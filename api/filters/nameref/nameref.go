@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"sigs.k8s.io/kustomize/api/filters/fieldspec"
+	"sigs.k8s.io/kustomize/api/internal/utils"
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
@@ -243,7 +244,11 @@ func acceptAll(r *resource.Resource) bool {
 
 func previousNameMatches(name string) sieveFunc {
 	return func(r *resource.Resource) bool {
-		for _, id := range r.PrevIds() {
+		prevIDs, err := utils.CachedPrevIds(r, &r.RNode)
+		if err != nil {
+			panic(err)
+		}
+		for _, id := range prevIDs {
 			if id.Name == name {
 				return true
 			}
@@ -254,7 +259,11 @@ func previousNameMatches(name string) sieveFunc {
 
 func previousIdSelectedByGvk(gvk *resid.Gvk) sieveFunc {
 	return func(r *resource.Resource) bool {
-		for _, id := range r.PrevIds() {
+		prevIDs, err := utils.CachedPrevIds(r, &r.RNode)
+		if err != nil {
+			panic(err)
+		}
+		for _, id := range prevIDs {
 			if id.IsSelected(gvk) {
 				return true
 			}
