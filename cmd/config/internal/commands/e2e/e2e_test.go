@@ -18,6 +18,8 @@ import (
 	"sigs.k8s.io/kustomize/kyaml/testutil"
 )
 
+const annotateStarURL = "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/6ae53cb732c5573e3d490a8edafc0da7bc24cd33/cmd/config/internal/commands/e2e/starlark/annotate.star"
+
 func TestRunE2e(t *testing.T) {
 	binDir := build()
 
@@ -616,7 +618,7 @@ metadata:
 			name: "starlark_function_url",
 			args: func(d string) []string {
 				return []string{
-					"--enable-star", "--star-url", "https://storage.googleapis.com/kustomize-starlark-functions/annotate.star",
+					"--enable-star", "--star-url", annotateStarURL,
 					"--star-name", "annotate",
 					"--", "stringValue=a", "intValue=2", "boolValue=true",
 				}
@@ -665,7 +667,7 @@ metadata:
     a-string-value: a
     config.kubernetes.io/function: |
       starlark:
-        url: https://storage.googleapis.com/kustomize-starlark-functions/annotate.star
+        url: ` + annotateStarURL + `
         name: fn
 data:
   boolValue: true
