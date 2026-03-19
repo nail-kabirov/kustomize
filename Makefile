@@ -149,6 +149,10 @@ build-non-plugin-all:
 test-unit-kustomize-plugins: build-kustomize-external-go-plugin
 	./hack/testUnitKustomizePlugins.sh
 
+.PHONY: test-go-plugin-regressions
+test-go-plugin-regressions:
+	cd api && $(MAKE) test-go-plugin-regressions
+
 .PHONY: functions-examples-all
 functions-examples-all:
 	for dir in $(abspath $(wildcard functions/examples/*/.)); do \

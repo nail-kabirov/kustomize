@@ -6,6 +6,10 @@ include ../Makefile-modules.mk
 test:
 	go test -v -timeout 45m -cover ./... -ldflags "-X sigs.k8s.io/kustomize/api/provenance.buildDate=2023-01-31T23:38:41Z -X sigs.k8s.io/kustomize/api/provenance.version=(test)"
 
+test-go-plugin-regressions:
+	mkdir -p /tmp/kustomize-go-build /tmp/kustomize-go-mod
+	GOCACHE=/tmp/kustomize-go-build GOMODCACHE=/tmp/kustomize-go-mod go test -v -timeout 45m ./krusty -run '^(TestCustomPluginRenameThenAppendOldId|TestCustomPluginOrgIdReflectsUpdatedApiVersion)$$' -ldflags "-X sigs.k8s.io/kustomize/api/provenance.buildDate=2023-01-31T23:38:41Z -X sigs.k8s.io/kustomize/api/provenance.version=(test)"
+
 build:
 	go build -ldflags "-X sigs.k8s.io/kustomize/api/provenance.buildDate=$(shell date -u +"%Y-%m-%dT%H:%M:%SZ")" ./...
 

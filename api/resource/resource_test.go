@@ -1197,6 +1197,165 @@ metadata:
 	}
 }
 
+type renameNodeFilter struct {
+	name string
+}
+
+func (f renameNodeFilter) Filter(nodes []*kyaml.RNode) ([]*kyaml.RNode, error) {
+	for _, node := range nodes {
+		if err := node.SetName(f.name); err != nil {
+			return nil, err
+		}
+	}
+	return nodes, nil
+}
+
+func TestResourceCurIdCacheInvalidation(t *testing.T) {
+	r, err := createTestConfigMap()
+	require.NoError(t, err)
+
+	assert.Equal(t, "winnie", r.CurId().Name)
+
+	require.NoError(t, r.SetName("piglet"))
+	assert.Equal(t, "piglet", r.CurId().Name)
+
+	require.NoError(t, r.SetNamespace("forest"))
+	assert.Equal(t, "forest", r.CurId().Namespace)
+
+	r.SetKind("Secret")
+	assert.Equal(t, "Secret", r.CurId().Kind)
+
+	r.SetApiVersion("apps/v1")
+	assert.Equal(t, resid.Gvk{Group: "apps", Version: "v1", Kind: "Secret"}, r.CurId().Gvk)
+}
+
+func TestResourceCurIdCacheInvalidatedByApplyFilter(t *testing.T) {
+	r, err := createTestConfigMap()
+	require.NoError(t, err)
+
+	assert.Equal(t, "winnie", r.CurId().Name)
+	require.NoError(t, r.ApplyFilter(renameNodeFilter{name: "tigger"}))
+	assert.Equal(t, "tigger", r.CurId().Name)
+}
+
+func TestResourcePrevIdsCacheInvalidationAndIsolation(t *testing.T) {
+	resources, err := factory.SliceFromBytes([]byte(`apiVersion: apps/v1
+kind: Secret
+metadata:
+  name: name
+`))
+	require.NoError(t, err)
+	require.Len(t, resources, 1)
+
+	r := resources[0]
+	require.Nil(t, r.PrevIds())
+
+	r.StorePreviousId()
+	require.NoError(t, r.SetName("new-name"))
+
+	prevIDs := r.PrevIds()
+	require.Len(t, prevIDs, 1)
+	assert.Equal(t, "name", prevIDs[0].Name)
+	prevIDs[0].Name = "mutated"
+	assert.Equal(t, "name", r.PrevIds()[0].Name)
+
+	require.NoError(t, r.SetAnnotations(map[string]string{}))
+	assert.Nil(t, r.PrevIds())
+}
+
+func TestResourcePrevIdsCacheInvalidatedBySetApiVersion(t *testing.T) {
+	resources, err := factory.SliceFromBytes([]byte(`apiVersion: apps/v1beta1
+kind: Deployment
+metadata:
+  name: demo
+  annotations:
+    internal.config.kubernetes.io/previousKinds: Deployment
+    internal.config.kubernetes.io/previousNames: demo-old
+    internal.config.kubernetes.io/previousNamespaces: default
+`))
+	require.NoError(t, err)
+	require.Len(t, resources, 1)
+
+	r := resources[0]
+	require.Equal(t, resid.Gvk{Group: "apps", Version: "v1beta1", Kind: "Deployment"}, r.OrgId().Gvk)
+
+	r.SetApiVersion("apps/v1")
+
+	prevIDs := r.PrevIds()
+	require.Len(t, prevIDs, 1)
+	assert.Equal(t, resid.Gvk{Group: "apps", Version: "v1", Kind: "Deployment"}, prevIDs[0].Gvk)
+	assert.Equal(t, resid.Gvk{Group: "apps", Version: "v1", Kind: "Deployment"}, r.OrgId().Gvk)
+}
+
+func TestResourceResetRNodeInvalidatesIdentityCaches(t *testing.T) {
+	r, err := createTestConfigMap()
+	require.NoError(t, err)
+	r.StorePreviousId()
+	require.NoError(t, r.SetName("original-new"))
+	_ = r.CurId()
+	_ = r.PrevIds()
+
+	updated := r.DeepCopy()
+	require.NoError(t, updated.SetName("copy-name"))
+	require.NoError(t, updated.SetAnnotations(map[string]string{}))
+
+	r.ResetRNode(updated)
+	assert.Equal(t, "copy-name", r.CurId().Name)
+	assert.Nil(t, r.PrevIds())
+}
+
+func TestResourceDeepCopyDoesNotShareIdentityCache(t *testing.T) {
+	r, err := createTestConfigMap()
+	require.NoError(t, err)
+	r.StorePreviousId()
+	require.NoError(t, r.SetName("original-new"))
+
+	copy := r.DeepCopy()
+	require.NoError(t, copy.SetName("copy-name"))
+
+	assert.Equal(t, "original-new", r.CurId().Name)
+	assert.Equal(t, "copy-name", copy.CurId().Name)
+}
+
+func BenchmarkResourceCurId(b *testing.B) {
+	r, err := createTestConfigMap()
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	_ = r.CurId()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		_ = r.CurId()
+	}
+}
+
+func BenchmarkResourcePrevIds(b *testing.B) {
+	resources, err := factory.SliceFromBytes([]byte(`apiVersion: apps/v1
+kind: Secret
+metadata:
+  annotations:
+    internal.config.kubernetes.io/previousKinds: Secret
+    internal.config.kubernetes.io/previousNames: old-name
+    internal.config.kubernetes.io/previousNamespaces: default
+  name: new-name
+`))
+	if err != nil {
+		b.Fatal(err)
+	}
+	r := resources[0]
+
+	b.ReportAllocs()
+	_ = r.PrevIds()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		_ = r.PrevIds()
+	}
+}
+
 // baseResource produces a base object which used to test
 // patch transformation
 // Also the structure is matching the Deployment syntax

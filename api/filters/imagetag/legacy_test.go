@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	filtertest "sigs.k8s.io/kustomize/api/testutils/filtertest"
 	"sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
 func TestLegacyImageTag_Filter(t *testing.T) {
@@ -132,5 +133,42 @@ spec:
 				t.FailNow()
 			}
 		})
+	}
+}
+
+func BenchmarkLegacyImageTagFilter(b *testing.B) {
+	node, err := yaml.Parse(`
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample
+spec:
+  template:
+    spec:
+      containers:
+      - image: nginx:1.2.1
+      - image: nginx:2.1.2
+      initContainers:
+      - image: nginx:3.1.2
+`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	filter := LegacyFilter{
+		ImageTag: types.Image{
+			Name:    "nginx",
+			NewName: "apache",
+			NewTag:  "9.9.9",
+		},
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		copied := node.Copy()
+		if _, err := filter.Filter([]*yaml.RNode{copied}); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

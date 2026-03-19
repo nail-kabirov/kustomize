@@ -4,6 +4,7 @@
 package krusty_test
 
 import (
+	"strings"
 	"testing"
 
 	kusttest_test "sigs.k8s.io/kustomize/api/testutils/kusttest"
@@ -236,6 +237,35 @@ spec3:
       - image: my-cool-app:latest
         name: my-cool-app
 `)
+}
+
+func TestTransformersImageFailsOnMalformedLegacyOnlyImageField(t *testing.T) {
+	th := kusttest_test.MakeHarness(t)
+	th.WriteK(".", `
+resources:
+- custom-resource.yaml
+
+images:
+- name: nginx
+  newTag: v2
+`)
+	th.WriteF("custom-resource.yaml", `
+apiVersion: example.com/v1
+kind: DemoApp
+metadata:
+  name: demo
+spec:
+  foo:
+    containers:
+    - name: app
+      image:
+        bad: value
+`)
+
+	err := th.RunWithErr(".", th.MakeDefaultOptions())
+	if !strings.Contains(err.Error(), "wrong node kind: expected ScalarNode but got MappingNode") {
+		t.Fatalf("unexpected error: %v", err)
+	}
 }
 
 func makeTransfomersImageCustomBase(th kusttest_test.Harness) {

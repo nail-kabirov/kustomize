@@ -385,6 +385,141 @@ func TestGetMatchingResourcesByCurrentId(t *testing.T) {
 	}
 }
 
+func BenchmarkResWranglerGetByCurrentId(b *testing.B) {
+	m := New()
+	for i := 0; i < 1000; i++ {
+		if err := m.Append(makeCm(i)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	targetID := m.GetByIndex(999).CurId()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		if _, err := m.GetByCurrentId(targetID); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkResWranglerGetMatchingResourcesByAnyId(b *testing.B) {
+	m := New()
+	for i := 0; i < 1000; i++ {
+		res := makeCm(i)
+		if i%2 == 0 {
+			res.StorePreviousId()
+			require.NoError(b, res.SetName(fmt.Sprintf("renamed-%03d", i)))
+		}
+		if err := m.Append(res); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		resources := m.GetMatchingResourcesByAnyId(func(id resid.ResId) bool {
+			return id.Name == "cm998"
+		})
+		if len(resources) != 1 {
+			b.Fatalf("unexpected matches: %d", len(resources))
+		}
+	}
+}
+
+func TestGetByCurrentIdAfterRemoveAndAppendInvalidatesCache(t *testing.T) {
+	w := New()
+	res := makeCm(1)
+	require.NoError(t, w.Append(res))
+
+	oldID := res.CurId()
+	got, err := w.GetByCurrentId(oldID)
+	require.NoError(t, err)
+	require.Same(t, res, got)
+
+	require.NoError(t, w.Remove(oldID))
+
+	renamed := makeCm(1)
+	require.NoError(t, renamed.SetName("new-cm001"))
+	require.NoError(t, w.Append(renamed))
+
+	_, err = w.GetByCurrentId(oldID)
+	require.Error(t, err)
+
+	newID := resid.NewResId(resid.NewGvk("", "v1", "ConfigMap"), "new-cm001")
+	got, err = w.GetByCurrentId(newID)
+	require.NoError(t, err)
+	require.Same(t, renamed, got)
+}
+
+func TestGroupedByCurrentNamespaceAfterRemoveAndAppendInvalidatesCache(t *testing.T) {
+	w := New()
+	res := makeCm(1)
+	require.NoError(t, res.SetNamespace("old-ns"))
+	require.NoError(t, w.Append(res))
+
+	groups := w.GroupedByCurrentNamespace()
+	require.Contains(t, groups, "old-ns")
+	require.Len(t, groups["old-ns"], 1)
+
+	require.NoError(t, w.Remove(res.CurId()))
+
+	replacement := makeCm(1)
+	require.NoError(t, replacement.SetNamespace("new-ns"))
+	require.NoError(t, w.Append(replacement))
+
+	groups = w.GroupedByCurrentNamespace()
+	require.NotContains(t, groups, "old-ns")
+	require.Contains(t, groups, "new-ns")
+	require.Len(t, groups["new-ns"], 1)
+	require.Same(t, replacement, groups["new-ns"][0])
+}
+
+func TestGetByCurrentIdAfterResourceMutationInvalidatesCache(t *testing.T) {
+	w := New()
+	res := makeCm(1)
+	require.NoError(t, w.Append(res))
+
+	oldID := res.CurId()
+	got, err := w.GetByCurrentId(oldID)
+	require.NoError(t, err)
+	require.Same(t, res, got)
+
+	require.NoError(t, res.SetName("new-cm001"))
+
+	_, err = w.GetByCurrentId(oldID)
+	require.Error(t, err)
+
+	newID := resid.NewResId(resid.NewGvk("", "v1", "ConfigMap"), "new-cm001")
+	got, err = w.GetByCurrentId(newID)
+	require.NoError(t, err)
+	require.Same(t, res, got)
+
+	require.NoError(t, w.Append(makeCm(1)))
+}
+
+func TestGroupedByCurrentNamespaceAfterResourceMutationInvalidatesCache(t *testing.T) {
+	w := New()
+	res := makeCm(1)
+	require.NoError(t, res.SetNamespace("old-ns"))
+	require.NoError(t, w.Append(res))
+
+	groups := w.GroupedByCurrentNamespace()
+	require.Contains(t, groups, "old-ns")
+	require.Len(t, groups["old-ns"], 1)
+
+	require.NoError(t, res.SetNamespace("new-ns"))
+
+	groups = w.GroupedByCurrentNamespace()
+	require.NotContains(t, groups, "old-ns")
+	require.Contains(t, groups, "new-ns")
+	require.Len(t, groups["new-ns"], 1)
+	require.Same(t, res, groups["new-ns"][0])
+}
+
 func TestGetMatchingResourcesByAnyId(t *testing.T) {
 	r1, err1 := rf.FromMap(
 		map[string]interface{}{
